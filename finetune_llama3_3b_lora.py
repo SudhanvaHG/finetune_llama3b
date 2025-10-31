@@ -23,15 +23,6 @@ from peft import (
     get_peft_model,
 )
 
-# CHANGED: Updated to the correct Llama 3.2 3B Instruct model identifier
-DEFAULT_MODEL = "unsloth/llama-3.2-3b-instruct"
-
-SYSTEM_PROMPT = (
-    "You are an assistant that writes strictly valid SQL for our building-data schema. "
-    "Return ONLY the SQL query—no commentary."
-)
-
-
 def is_mps():
     return torch.backends.mps.is_available()
 
@@ -41,7 +32,7 @@ class SQLJsonlDataset(Dataset):
     """
     Expects JSONL with fields: instruction, input, output
     """
-    def __init__(self, path: str, tokenizer: AutoTokenizer, max_len: int = 1024):
+    def __init__(self, path: str, tokenizer: AutoTokenizer, system_prompt: str, max_len: int = 1024):
         self.examples: List[Dict] = []
         self.tokenizer = tokenizer
         self.max_len = max_len
@@ -62,7 +53,7 @@ class SQLJsonlDataset(Dataset):
                 # Build chat-style messages; LLaMA-3.2 tokens support chat templates
                 user_content = f"{instr}\n\nQuestion:\n{inp}".strip()
                 messages = [
-                    {"role": "system", "content": SYSTEM_PROMPT},
+                    {"role": "system", "content": system_prompt},
                     {"role": "user", "content": user_content},
                     {"role": "assistant", "content": out},
                 ]
@@ -94,22 +85,18 @@ class SQLJsonlDataset(Dataset):
     def __getitem__(self, idx):
         return self.examples[idx]
 
-
-# Simple collator: items are already tokenized to max_length
-@dataclass
-class SimpleCollator:
-    def __call__(self, batch):
-        keys = batch[0].keys()
-        out = {}
-        for k in keys:
-            out[k] = torch.stack([b[k] for b in batch], dim=0)
-        return out
-
-
 def main():
     # CHANGED: Updated description and default values
     parser = argparse.ArgumentParser(description="LoRA fine-tune LLaMA-3.2 3B on macOS (MPS).")
-    parser.add_argument("--model", type=str, default=DEFAULT_MODEL)
+    parser.add_argument("--model_id", type=str, default="unsloth/llama-3.2-3b-instruct")
+    parser.add_argument(
+        "--system_prompt",
+        type=str,
+        default=(
+            "You are an assistant that writes strictly valid SQL for our building-data schema. "
+            "Return ONLY the SQL query—no commentary."
+        )
+    )
     parser.add_argument("--hf_token", type=str, required=True, help="Your Hugging Face token")
     parser.add_argument("--train_file", type=str, required=True)
     parser.add_argument("--output_dir", type=str, default="./sql_lora_llama3.2_3b")
@@ -132,7 +119,7 @@ def main():
 
     # Tokenizer
     tokenizer = AutoTokenizer.from_pretrained(
-        args.model,
+        args.model_id,
         token=args.hf_token,
         use_fast=True
     )
@@ -141,7 +128,7 @@ def main():
 
     # Model (3B fits in MPS easily)
     model = AutoModelForCausalLM.from_pretrained(
-        args.model,
+        args.model_id,
         token=args.hf_token,
         torch_dtype=torch.float16 if device == "mps" else torch.float32,
         low_cpu_mem_usage=True)
@@ -165,8 +152,12 @@ def main():
     model.print_trainable_parameters()
 
     # Dataset
-    train_ds = SQLJsonlDataset(args.train_file, tokenizer, max_len=args.max_seq_len)
-    collator = SimpleCollator()
+    train_ds = SQLJsonlDataset(
+        args.train_file,
+        tokenizer,
+        system_prompt=args.system_prompt,
+        max_len=args.max_seq_len
+    )
 
     steps_per_epoch = math.ceil(len(train_ds) / (args.batch_size * args.grad_accum))
     warmup_steps = int(args.warmup_ratio * steps_per_epoch * args.epochs)
@@ -195,7 +186,6 @@ def main():
         model=model,
         args=training_args,
         train_dataset=train_ds,
-        data_collator=collator,
         tokenizer=tokenizer,
     )
 

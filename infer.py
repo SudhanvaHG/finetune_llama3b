@@ -1,21 +1,25 @@
 # infer.py
 import torch
+import argparse
 from transformers import AutoTokenizer, AutoModelForCausalLM
 from peft import PeftModel
 import readline # optional, for better input experience
-
-# --- Configuration ---
-BASE_MODEL_ID = "unsloth/llama-3.2-3b-instruct"
-ADAPTER_PATH = "./sql_lora_llama3.2_3b"
-SYSTEM_PROMPT = (
-    "You are an assistant that writes strictly valid SQL for our building-data schema. "
-    "Return ONLY the SQL query—no commentary."
-)
 
 def main():
     """
     Main function to load the model and run inference in a loop.
     """
+    parser = argparse.ArgumentParser(description="Run inference with a fine-tuned LoRA model.")
+    parser.add_argument("--base_model_id", type=str, default="unsloth/llama-3.2-3b-instruct",
+                        help="The base model ID from Hugging Face.")
+    parser.add_argument("--adapter_path", type=str, default="./sql_lora_llama3.2_3b",
+                        help="Path to the trained LoRA adapters.")
+    parser.add_argument("--system_prompt", type=str,
+                        default="You are an assistant that writes strictly valid SQL for our building-data schema. "
+                                "Return ONLY the SQL query—no commentary.",
+                        help="The system prompt to use for generation.")
+    args = parser.parse_args()
+
     # --- Device Setup ---
     device = "mps" if torch.backends.mps.is_available() else "cpu"
     print(f"Using device: {device}")
@@ -23,17 +27,17 @@ def main():
     # --- Model & Tokenizer Loading ---
     print("Loading base model...")
     base_model = AutoModelForCausalLM.from_pretrained(
-        BASE_MODEL_ID,
+        args.base_model_id,
         torch_dtype=torch.float16, # Use float16 for MPS
         low_cpu_mem_usage=True,
     )
 
-    print(f"Loading LoRA adapters from {ADAPTER_PATH}...")
+    print(f"Loading LoRA adapters from {args.adapter_path}...")
     # Load the fine-tuned model by merging the adapters into the base model
-    model = PeftModel.from_pretrained(base_model, ADAPTER_PATH)
+    model = PeftModel.from_pretrained(base_model, args.adapter_path)
     
     # It's crucial to load the tokenizer from the adapter path
-    tokenizer = AutoTokenizer.from_pretrained(ADAPTER_PATH)
+    tokenizer = AutoTokenizer.from_pretrained(args.adapter_path)
 
     # --- Prepare Model for Inference ---
     model = model.to(device)
@@ -52,7 +56,7 @@ def main():
             # --- 1. Format the Prompt ---
             # The prompt format must exactly match the one used during training.
             messages = [
-                {"role": "system", "content": SYSTEM_PROMPT},
+                {"role": "system", "content": args.system_prompt},
                 {"role": "user", "content": user_question},
             ]
             
